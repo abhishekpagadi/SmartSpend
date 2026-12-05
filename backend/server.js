@@ -3,6 +3,8 @@ const express = require('express');
 const cors = require('cors');
 const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
+const { promisify } = require('util');
 const { OAuth2Client } = require('google-auth-library');
 const User = require('./models/User');
 const Transaction = require('./models/Transaction');
@@ -13,6 +15,7 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 const googleClient = new OAuth2Client();
+const scrypt = promisify(crypto.scrypt);
 const incomeSources = ['Salary', 'Freelance', 'Business', 'Investment', 'Other'];
 const profitCategories = ['Sales', 'Services', 'Business', 'Other'];
 const expenseCategories = ['Food', 'Transportation', 'Shopping', 'Education', 'Entertainment', 'Bills & rent', 'Healthcare'];
@@ -84,6 +87,27 @@ mongoose.connect(process.env.MONGO_URI)
   .catch(error => console.error('MongoDB connection error:', error.message));
 
 const signToken = userId => jwt.sign({ userId }, process.env.JWT_SECRET, { expiresIn: '7d' });
+async function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derivedKey = await scrypt(password, salt, 64);
+  return `${salt}:${derivedKey.toString('hex')}`;
+}
+
+async function verifyPassword(password, storedHash) {
+  const [salt, key] = (storedHash || '').split(':');
+  if (!salt || !key || !/^[a-f\d]{32}$/i.test(salt) || !/^[a-f\d]{128}$/i.test(key)) return false;
+  const derivedKey = await scrypt(password, salt, 64);
+  return crypto.timingSafeEqual(derivedKey, Buffer.from(key, 'hex'));
+}
+
+function authResponse(user, incomeProfile) {
+  return {
+    token: signToken(user._id),
+    user: serializeUser(user, incomeProfile),
+    needsIncomeSetup: user.incomeSetupCompleted === false
+  };
+}
+
 const auth = (req, res, next) => {
   try {
     const token = (req.headers.authorization || '').replace('Bearer ', '');
@@ -93,6 +117,60 @@ const auth = (req, res, next) => {
     res.status(401).json({ message: 'Please log in again' });
   }
 };
+
+app.post('/api/auth/register', async (req, res) => {
+  const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+  const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const { password } = req.body;
+  if (!name || name.length > 80) {
+    return res.status(400).json({ message: 'Enter a name of 1 to 80 characters' });
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    return res.status(400).json({ message: 'Enter a valid email address' });
+  }
+  if (typeof password !== 'string' || password.length < 8 || password.length > 128) {
+    return res.status(400).json({ message: 'Password must be 8 to 128 characters' });
+  }
+
+  try {
+    const existingUser = await User.findOne({ email });
+    if (existingUser) {
+      return res.status(409).json({ message: 'An account with this email already exists. Sign in instead.' });
+    }
+
+    const user = await User.create({
+      name, email, password: await hashPassword(password), incomeSetupCompleted: false
+    });
+    const incomeProfile = await getIncomeProfile(user);
+    res.status(201).json(authResponse(user, incomeProfile));
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({ message: 'An account with this email already exists. Sign in instead.' });
+    }
+    console.error('Account registration failed:', error.message);
+    res.status(500).json({ message: 'Unable to create your account' });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const { password } = req.body;
+  if (!email || typeof password !== 'string' || !password || password.length > 128) {
+    return res.status(400).json({ message: 'Enter your email and password' });
+  }
+
+  try {
+    const user = await User.findOne({ email });
+    if (!user || !await verifyPassword(password, user.password)) {
+      return res.status(401).json({ message: 'Invalid email or password' });
+    }
+    const incomeProfile = await getIncomeProfile(user);
+    res.json(authResponse(user, incomeProfile));
+  } catch (error) {
+    console.error('Account sign-in failed:', error.message);
+    res.status(500).json({ message: 'Unable to sign in' });
+  }
+});
 
 async function requireIncomeSetupComplete(req, res, next) {
   try {
@@ -139,7 +217,6 @@ app.post('/api/auth/google', async (req, res) => {
       if (user) {
         user.googleId = payload.sub;
         user.name = payload.name || user.name;
-        user.password = undefined;
         await user.save();
       } else {
         user = await User.create({
@@ -151,11 +228,7 @@ app.post('/api/auth/google', async (req, res) => {
       }
     }
     const incomeProfile = await getIncomeProfile(user);
-    res.json({
-      token: signToken(user._id),
-      user: serializeUser(user, incomeProfile),
-      needsIncomeSetup: user.incomeSetupCompleted === false
-    });
+    res.json(authResponse(user, incomeProfile));
   } catch (error) {
     console.error('Google account sign-in failed:', error.message);
     res.status(500).json({ message: 'Unable to sign in with Google' });

@@ -35,6 +35,9 @@ function App() {
   const [recurringItems, setRecurringItems] = useState([])
   const [deadlineReminders, setDeadlineReminders] = useState([])
   const [authError, setAuthError] = useState('')
+  const [authMode, setAuthMode] = useState('login')
+  const [authForm, setAuthForm] = useState({ name: '', email: '', password: '' })
+  const [submittingAuth, setSubmittingAuth] = useState(false)
   const googleButtonRef = useRef(null)
   const [showModal, setShowModal] = useState(false)
   const [showRecurringModal, setShowRecurringModal] = useState(false)
@@ -144,10 +147,7 @@ function App() {
 
   useEffect(() => {
     if (token) return
-    if (!GOOGLE_CLIENT_ID) {
-      setAuthError('Add VITE_GOOGLE_CLIENT_ID to frontend/.env to enable Google sign-in.')
-      return
-    }
+    if (!GOOGLE_CLIENT_ID) return
 
     let script = document.getElementById('google-identity-services')
     const handleLoadError = () => setAuthError('Could not load Google sign-in. Check your internet connection.')
@@ -276,6 +276,34 @@ function App() {
     setUser(null)
     setNeedsIncomeSetup(false)
     setAuthReady(true)
+  }
+
+  async function submitAuth(e) {
+    e.preventDefault()
+    setSubmittingAuth(true)
+    setAuthError('')
+    try {
+      const response = await fetch(`${API}/auth/${authMode === 'register' ? 'register' : 'login'}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(authForm)
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        setAuthError(data.message || 'Could not sign in')
+        return
+      }
+      localStorage.setItem('expense_token', data.token)
+      localStorage.setItem('expense_user', JSON.stringify(data.user))
+      setToken(data.token)
+      setUser(data.user)
+      setNeedsIncomeSetup(data.needsIncomeSetup)
+      setAuthReady(false)
+    } catch {
+      setAuthError('Could not connect to the server. Please try again.')
+    } finally {
+      setSubmittingAuth(false)
+    }
   }
 
   async function submitIncomeSetup(e) {
@@ -457,13 +485,60 @@ function App() {
     <div className="auth-page">
       <div className="auth-brand"><div className="logo-mark">S</div><span>SmartSpend</span></div>
       <div className="auth-card">
-        <h1>Welcome to SmartSpend</h1>
-        <p>Continue with your Google account. New users are registered automatically.</p>
-        {authError && <div className="auth-error">{authError}</div>}
+        <h1>{authMode === 'register' ? 'Create your account' : 'Welcome to SmartSpend'}</h1>
+        <p>{authMode === 'register' ? 'Create an account to start managing your money.' : 'Sign in with your email and password or Google.'}</p>
+        {authError && <div className="auth-error" role="alert">{authError}</div>}
+        <form className="auth-form" onSubmit={submitAuth}>
+          {authMode === 'register' && <label>
+            Name
+            <input
+              type="text"
+              autoComplete="name"
+              maxLength={80}
+              value={authForm.name}
+              onChange={e => setAuthForm({ ...authForm, name: e.target.value })}
+              required
+            />
+          </label>}
+          <label>
+            Email
+            <input
+              type="email"
+              autoComplete="email"
+              value={authForm.email}
+              onChange={e => setAuthForm({ ...authForm, email: e.target.value })}
+              required
+            />
+          </label>
+          <label>
+            Password
+            <input
+              type="password"
+              autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
+              minLength={authMode === 'register' ? 8 : undefined}
+              maxLength={128}
+              value={authForm.password}
+              onChange={e => setAuthForm({ ...authForm, password: e.target.value })}
+              required
+            />
+          </label>
+          <button className="primary-btn" type="submit" disabled={submittingAuth}>
+            {submittingAuth ? 'Please wait...' : authMode === 'register' ? 'Create account' : 'Sign in'}
+          </button>
+        </form>
+        <div className="auth-divider"><span>or</span></div>
         {GOOGLE_CLIENT_ID
           ? <div className="google-signin-button" ref={googleButtonRef} />
           : <button className="google-signin-placeholder" type="button" disabled><strong>G</strong>Continue with Google</button>}
-        <p className="auth-footnote">Only verified Google accounts can sign in.</p>
+        <p className="auth-footnote">
+          {authMode === 'register' ? 'Already have an account?' : 'New to SmartSpend?'}{' '}
+          <button className="text-btn" type="button" onClick={() => {
+            setAuthMode(authMode === 'register' ? 'login' : 'register')
+            setAuthError('')
+          }}>
+            {authMode === 'register' ? 'Sign in' : 'Create an account'}
+          </button>
+        </p>
       </div>
     </div>
   )

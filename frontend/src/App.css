@@ -202,7 +202,7 @@ header h1 { font-size: 29px; letter-spacing: -1px; }
 .floating-add:hover { transform: translateY(-2px); box-shadow: 0 16px 30px rgba(96, 87, 231, .38); }
 
 .auth-page {
-  overflow: hidden;
+  overflow: auto;
   background:
     radial-gradient(ellipse at 15% 18%, rgba(132, 119, 255, .42), transparent 31%),
     radial-gradient(ellipse at 90% 86%, rgba(54, 111, 214, .27), transparent 32%),
@@ -570,6 +570,14 @@ header.dashboard-header {
 .auth-card .text-btn:hover { color: #d3ddff; }
 .auth-error { color: #ffaaaa; background: #321f24; }
 .google-signin-button { display: flex; justify-content: center; min-height: 42px; }
+.auth-form { display: flex; flex-direction: column; gap: 12px; }
+.auth-form label { color: #a5a6ad; font-size: 12px; font-weight: 700; }
+.auth-form input { display: block; }
+.auth-form .primary-btn { width: 100%; margin-top: 3px; cursor: pointer; }
+.auth-form .primary-btn:disabled { cursor: wait; opacity: .7; }
+.auth-divider { display: flex; align-items: center; gap: 12px; color: #777980; font-size: 11px; }
+.auth-divider::before, .auth-divider::after { content: ''; height: 1px; flex: 1; background: #393a40; }
+.auth-footnote .text-btn { padding: 0; font-size: inherit; }
 .google-signin-placeholder {
   min-height: 44px;
   display: flex;
