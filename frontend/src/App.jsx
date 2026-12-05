@@ -11,8 +11,7 @@ import {
 } from 'lucide-react'
 import './App.css'
 
-const API = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:5000/api' : '/api'))
-  .replace(/\/+$/, '')
+const API = 'http://localhost:5000/api'
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID
 const categories = ['Food', 'Transportation', 'Shopping', 'Education', 'Entertainment', 'Bills & rent', 'Healthcare']
 const incomeSources = ['Salary', 'Freelance', 'Business', 'Investment', 'Other']
