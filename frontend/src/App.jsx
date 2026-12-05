@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   ResponsiveContainer, Tooltip, XAxis,
   BarChart, Bar, CartesianGrid, Pie as RechartsPie,
@@ -7,47 +7,74 @@ import {
 import {
   LayoutDashboard, ArrowLeftRight, WalletCards, PieChart,
   Bell, Settings, Search, Plus, TrendingUp, TrendingDown,
-  Download, ChevronDown, LogOut, X, CalendarClock, Check, Trash2
+  Download, ChevronDown, X, CalendarClock, Check, Trash2,
+  BookOpen, Sparkles, Target, ShieldCheck
 } from 'lucide-react'
 import './App.css'
 
-const API = 'http://localhost:5000/api'
-const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID
+const LOCAL_DATA_KEY = 'smartspend_local_finances_v1'
 const categories = ['Food', 'Transportation', 'Shopping', 'Education', 'Entertainment', 'Bills & rent', 'Healthcare']
 const incomeSources = ['Salary', 'Freelance', 'Business', 'Investment', 'Other']
 const profitCategories = ['Sales', 'Services', 'Business', 'Other']
 const colors = ['#ff8a65', '#7c8cf7', '#f4bd50', '#43b7a6', '#a78bfa', '#ef798a', '#64a6bd']
 
+function nextMonthlyDate(value) {
+  const date = new Date(`${value.slice(0, 10)}T00:00:00.000Z`)
+  const year = date.getUTCFullYear()
+  const nextMonth = date.getUTCMonth() + 1
+  const lastDay = new Date(Date.UTC(year, nextMonth + 1, 0)).getUTCDate()
+  return new Date(Date.UTC(year, nextMonth, Math.min(date.getUTCDate(), lastDay)))
+    .toISOString()
+    .slice(0, 10)
+}
+
+function readLocalData() {
+  const saved = localStorage.getItem(LOCAL_DATA_KEY)
+  if (!saved) {
+    return {
+      transactions: [],
+      budgets: [],
+      recurringItems: [],
+      incomeProfile: { amount: null, category: 'Salary', incomeFrequency: 'Monthly' }
+    }
+  }
+
+  const data = JSON.parse(saved)
+  return {
+    transactions: Array.isArray(data.transactions) ? data.transactions : [],
+    budgets: Array.isArray(data.budgets) ? data.budgets : [],
+    recurringItems: Array.isArray(data.recurringItems) ? data.recurringItems : [],
+    incomeProfile: {
+      amount: null,
+      category: 'Salary',
+      incomeFrequency: 'Monthly',
+      ...data.incomeProfile
+    }
+  }
+}
+
 function App() {
-  const [token, setToken] = useState(localStorage.getItem('expense_token'))
-  const [user, setUser] = useState(JSON.parse(localStorage.getItem('expense_user') || 'null'))
-  const [authReady, setAuthReady] = useState(!localStorage.getItem('expense_token'))
-  const [needsIncomeSetup, setNeedsIncomeSetup] = useState(false)
+  const [localData, setLocalData] = useState(readLocalData)
+  const transactions = localData.transactions
+  const budgets = localData.budgets
+  const recurringItems = localData.recurringItems
+  const user = { name: 'Guest', email: 'Stored on this device', incomeProfile: localData.incomeProfile }
   const [incomeSetup, setIncomeSetup] = useState({
-    amount: '', category: 'Salary', incomeFrequency: 'Monthly'
+    amount: localData.incomeProfile.amount == null ? '' : String(localData.incomeProfile.amount),
+    category: localData.incomeProfile.category,
+    incomeFrequency: localData.incomeProfile.incomeFrequency
   })
-  const [incomeSetupError, setIncomeSetupError] = useState('')
-  const [savingIncomeSetup, setSavingIncomeSetup] = useState(false)
   const [incomeSettingsError, setIncomeSettingsError] = useState('')
-  const [savingIncomeSettings, setSavingIncomeSettings] = useState(false)
-  const [transactions, setTransactions] = useState([])
-  const [budgets, setBudgets] = useState([])
-  const [recurringItems, setRecurringItems] = useState([])
   const [deadlineReminders, setDeadlineReminders] = useState([])
-  const [authError, setAuthError] = useState('')
-  const [authMode, setAuthMode] = useState('login')
-  const [authForm, setAuthForm] = useState({ name: '', email: '', password: '' })
-  const [submittingAuth, setSubmittingAuth] = useState(false)
-  const googleButtonRef = useRef(null)
   const [showModal, setShowModal] = useState(false)
   const [showRecurringModal, setShowRecurringModal] = useState(false)
-  const [savingRecurring, setSavingRecurring] = useState(false)
-  const [completingRecurringId, setCompletingRecurringId] = useState('')
-  const [activeView, setActiveView] = useState('Dashboard')
+  const [activeView, setActiveView] = useState('Saving Guide')
   const [showSearch, setShowSearch] = useState(false)
   const [showNotifications, setShowNotifications] = useState(false)
   const [search, setSearch] = useState('')
-  const [budgetLimit, setBudgetLimit] = useState('0')
+  const [budgetLimit, setBudgetLimit] = useState(() => String(
+    localData.budgets.find(budget => budget.category === 'Overall')?.monthlyLimit ?? 0
+  ))
   const [toast, setToast] = useState('')
   const [trendPeriod, setTrendPeriod] = useState('month')
   const [form, setForm] = useState({
@@ -59,71 +86,12 @@ function App() {
     nextDueDate: new Date().toISOString().slice(0, 10), dueTime: '09:00'
   })
 
-  const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
-  const loadData = async () => {
-    if (!token || needsIncomeSetup) return
-    try {
-      const [txnRes, budgetRes, recurringRes] = await Promise.all([
-        fetch(`${API}/transactions`, { headers }),
-        fetch(`${API}/budgets`, { headers }),
-        fetch(`${API}/recurring-transactions`, { headers })
-      ])
-      if ([txnRes, budgetRes, recurringRes].some(response => response.status === 401)) return logout()
-      if (!txnRes.ok || !budgetRes.ok || !recurringRes.ok) {
-        throw new Error('Could not load your financial data')
-      }
-      const [loadedTransactions, loadedBudgets, loadedRecurringItems] = await Promise.all([
-        txnRes.json(), budgetRes.json(), recurringRes.json()
-      ])
-      setTransactions(loadedTransactions)
-      setBudgets(loadedBudgets)
-      setRecurringItems(loadedRecurringItems)
-      const overall = loadedBudgets.find(b => b.category === 'Overall')
-      if (overall) setBudgetLimit(String(overall.monthlyLimit))
-    } catch (error) { setAuthError(error.message || 'Cannot reach the server') }
-  }
+  useEffect(() => {
+    localStorage.setItem(LOCAL_DATA_KEY, JSON.stringify(localData))
+  }, [localData])
 
   useEffect(() => {
-    if (!token) {
-      setAuthReady(true)
-      return
-    }
-
-    let cancelled = false
-    setAuthReady(false)
-    fetch(`${API}/auth/me`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(async response => {
-        const data = await response.json()
-        if (!response.ok) throw new Error(data.message || 'Could not verify your account')
-        if (cancelled) return
-        setUser(data.user)
-        setIncomeSetup({
-          amount: data.user.incomeProfile?.amount == null ? '' : String(data.user.incomeProfile.amount),
-          category: data.user.incomeProfile?.category || 'Salary',
-          incomeFrequency: data.user.incomeProfile?.incomeFrequency || 'Monthly'
-        })
-        localStorage.setItem('expense_user', JSON.stringify(data.user))
-        setNeedsIncomeSetup(data.needsIncomeSetup)
-      })
-      .catch(error => {
-        if (!cancelled) {
-          setAuthError(error.message || 'Could not verify your account')
-          logout()
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setAuthReady(true)
-      })
-
-    return () => { cancelled = true }
-  }, [token])
-
-  useEffect(() => {
-    if (token && authReady && !needsIncomeSetup) loadData()
-  }, [token, authReady, needsIncomeSetup])
-
-  useEffect(() => {
-    if (!token || !recurringItems.length) return
+    if (!recurringItems.length) return
 
     const checkUpcomingDeadlines = () => {
       const now = Date.now()
@@ -143,79 +111,15 @@ function App() {
     checkUpcomingDeadlines()
     const intervalId = window.setInterval(checkUpcomingDeadlines, 60 * 1000)
     return () => window.clearInterval(intervalId)
-  }, [token, recurringItems])
-
-  useEffect(() => {
-    if (token) return
-    if (!GOOGLE_CLIENT_ID) return
-
-    let script = document.getElementById('google-identity-services')
-    const handleLoadError = () => setAuthError('Could not load Google sign-in. Check your internet connection.')
-    const initializeGoogle = () => {
-      if (!window.google?.accounts?.id || !googleButtonRef.current) return
-      window.google.accounts.id.initialize({
-        client_id: GOOGLE_CLIENT_ID,
-        callback: async ({ credential }) => {
-          setAuthError('')
-          try {
-            const response = await fetch(`${API}/auth/google`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ credential })
-            })
-            const data = await response.json()
-            if (!response.ok) {
-              setAuthError(data.message || 'Google sign-in failed')
-              return
-            }
-            localStorage.setItem('expense_token', data.token)
-            localStorage.setItem('expense_user', JSON.stringify(data.user))
-            setToken(data.token)
-            setUser(data.user)
-            setNeedsIncomeSetup(data.needsIncomeSetup)
-            setAuthReady(false)
-          } catch {
-            setAuthError('Could not connect to the server. Please try again.')
-          }
-        }
-      })
-      googleButtonRef.current.replaceChildren()
-      window.google.accounts.id.renderButton(googleButtonRef.current, {
-        theme: 'filled_black',
-        size: 'large',
-        shape: 'pill',
-        text: 'continue_with',
-        width: 320
-      })
-    }
-
-    if (window.google?.accounts?.id) {
-      initializeGoogle()
-    } else {
-      if (!script) {
-        script = document.createElement('script')
-        script.id = 'google-identity-services'
-        script.src = 'https://accounts.google.com/gsi/client'
-        script.async = true
-        script.defer = true
-        document.head.appendChild(script)
-      }
-      script.addEventListener('load', initializeGoogle)
-      script.addEventListener('error', handleLoadError)
-    }
-
-    return () => {
-      script?.removeEventListener('load', initializeGoogle)
-      script?.removeEventListener('error', handleLoadError)
-    }
-  }, [token])
+  }, [recurringItems])
 
   const regularIncome = Number(user?.incomeProfile?.amount || 0)
   const totals = useMemo(() => {
+    const income = transactions.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0)
     const profit = transactions.filter(t => t.type === 'profit').reduce((s, t) => s + t.amount, 0)
     const expense = transactions.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0)
-    const balance = regularIncome + profit - expense
-    return { profit, expense, balance, savings: balance }
+    const balance = regularIncome + income + profit - expense
+    return { income, profit, expense, balance, savings: balance }
   }, [transactions, regularIncome])
 
   const categoryData = useMemo(() => categories.map((category, index) => ({
@@ -228,10 +132,10 @@ function App() {
     const now = new Date()
     const grouped = {}
     transactions.forEach(t => {
-      if (!['profit', 'expense'].includes(t.type)) return
+      if (!['income', 'profit', 'expense'].includes(t.type)) return
       const date = new Date(t.date)
       const key = date.toISOString().slice(0, 10)
-      grouped[key] ||= { profit: 0, expense: 0 }
+      grouped[key] ||= { income: 0, profit: 0, expense: 0 }
       grouped[key][t.type] += t.amount
     })
 
@@ -241,11 +145,12 @@ function App() {
         const keyPrefix = `${now.getFullYear()}-${String(index + 1).padStart(2, '0')}`
         const totals = Object.entries(grouped).reduce((sum, [key, value]) => {
           if (key.startsWith(keyPrefix)) {
+            sum.income += value.income
             sum.profit += value.profit
             sum.expense += value.expense
           }
           return sum
-        }, { profit: 0, expense: 0 })
+        }, { income: 0, profit: 0, expense: 0 })
         return { label: monthStart.toLocaleString('en', { month: 'short' }), ...totals }
       })
     }
@@ -262,115 +167,48 @@ function App() {
           : String(date.getDate()),
         ...grouped[key]
       }
-    }).map(point => ({ profit: 0, expense: 0, ...point }))
+    }).map(point => ({ income: 0, profit: 0, expense: 0, ...point }))
   }, [transactions, trendPeriod])
   const chartTotals = trendData.reduce((sum, point) => ({
+    income: sum.income + point.income,
     profit: sum.profit + point.profit,
     expense: sum.expense + point.expense
-  }), { profit: 0, expense: 0 })
+  }), { income: 0, profit: 0, expense: 0 })
 
-  function logout() {
-    localStorage.removeItem('expense_token')
-    localStorage.removeItem('expense_user')
-    setToken(null)
-    setUser(null)
-    setNeedsIncomeSetup(false)
-    setAuthReady(true)
+  function openIncomeModal() {
+    setForm(currentForm => ({ ...currentForm, type: 'income', category: 'Salary' }))
+    setShowModal(true)
   }
 
-  async function submitAuth(e) {
+  function submitIncomeSettings(e) {
     e.preventDefault()
-    setSubmittingAuth(true)
-    setAuthError('')
-    try {
-      const response = await fetch(`${API}/auth/${authMode === 'register' ? 'register' : 'login'}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(authForm)
-      })
-      const data = await response.json()
-      if (!response.ok) {
-        setAuthError(data.message || 'Could not sign in')
-        return
-      }
-      localStorage.setItem('expense_token', data.token)
-      localStorage.setItem('expense_user', JSON.stringify(data.user))
-      setToken(data.token)
-      setUser(data.user)
-      setNeedsIncomeSetup(data.needsIncomeSetup)
-      setAuthReady(false)
-    } catch {
-      setAuthError('Could not connect to the server. Please try again.')
-    } finally {
-      setSubmittingAuth(false)
-    }
-  }
-
-  async function submitIncomeSetup(e) {
-    e.preventDefault()
-    setSavingIncomeSetup(true)
-    setIncomeSetupError('')
-    try {
-      const response = await fetch(`${API}/onboarding/income`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ ...incomeSetup, amount: Number(incomeSetup.amount) })
-      })
-      const data = await response.json()
-      if (!response.ok) {
-        setIncomeSetupError(data.message || 'Could not save your income details')
-        return
-      }
-      setUser(data.user)
-      localStorage.setItem('expense_user', JSON.stringify(data.user))
-      setNeedsIncomeSetup(false)
-    } catch {
-      setIncomeSetupError('Could not connect to the server. Please try again.')
-    } finally {
-      setSavingIncomeSetup(false)
-    }
-  }
-
-  async function submitIncomeSettings(e) {
-    e.preventDefault()
-    setSavingIncomeSettings(true)
     setIncomeSettingsError('')
-    try {
-      const response = await fetch(`${API}/profile/income`, {
-        method: 'PUT',
-        headers,
-        body: JSON.stringify({ ...incomeSetup, amount: Number(incomeSetup.amount) })
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.message || 'Could not update your income')
-      setUser(data.user)
-      localStorage.setItem('expense_user', JSON.stringify(data.user))
-      notify('Income profile updated')
-    } catch (error) {
-      setIncomeSettingsError(error.message || 'Could not connect to the server')
-    } finally {
-      setSavingIncomeSettings(false)
+    const amount = Number(incomeSetup.amount)
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setIncomeSettingsError('Enter a valid income amount')
+      return
     }
+
+    setLocalData(data => ({
+      ...data,
+      incomeProfile: { ...incomeSetup, amount }
+    }))
+    notify('Income profile updated')
   }
 
-  async function submitTransaction(e) {
+  function submitTransaction(e) {
     e.preventDefault()
-    try {
-      const response = await fetch(`${API}/transactions`, {
-        method: 'POST', headers, body: JSON.stringify({
-          ...form,
-          amount: Number(form.amount)
-        })
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.message || 'Could not save transaction')
-      setShowModal(false)
-      setForm({ type: 'expense', amount: '', category: 'Food', description: '', date: new Date().toISOString().slice(0, 10) })
-      await loadData()
-      notify(`${form.type === 'profit' ? 'Profit' : 'Expense'} saved`)
-    } catch (error) {
-      notify(error.message || 'Could not connect to the server')
+    const transaction = {
+      _id: crypto.randomUUID(),
+      ...form,
+      amount: Number(form.amount),
+      description: form.description.trim()
     }
+    setLocalData(data => ({ ...data, transactions: [transaction, ...data.transactions] }))
+    setShowModal(false)
+    setForm({ type: 'expense', amount: '', category: 'Food', description: '', date: new Date().toISOString().slice(0, 10) })
+    const savedType = form.type === 'income' ? 'Income' : form.type === 'profit' ? 'Profit' : 'Expense'
+    notify(`${savedType} saved on this device`)
   }
 
   function notify(message) {
@@ -378,89 +216,78 @@ function App() {
     window.setTimeout(() => setToast(''), 3000)
   }
 
-  async function submitRecurring(e) {
+  function submitRecurring(e) {
     e.preventDefault()
-    setSavingRecurring(true)
-    try {
-      const response = await fetch(`${API}/recurring-transactions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ ...recurringForm, amount: Number(recurringForm.amount), frequency: 'monthly' })
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.message || 'Could not save recurring item')
-      setShowRecurringModal(false)
-      setRecurringForm({
-        type: 'expense', amount: '', category: 'Bills & rent', description: '',
-        nextDueDate: new Date().toISOString().slice(0, 10), dueTime: '09:00'
-      })
-      await loadData()
-      notify('Recurring reminder saved')
-    } catch (error) {
-      notify(error.message || 'Could not connect to the server')
-    } finally {
-      setSavingRecurring(false)
+    const recurringItem = {
+      _id: crypto.randomUUID(),
+      ...recurringForm,
+      amount: Number(recurringForm.amount),
+      description: recurringForm.description.trim(),
+      frequency: 'monthly'
     }
+    setLocalData(data => ({ ...data, recurringItems: [...data.recurringItems, recurringItem] }))
+    setShowRecurringModal(false)
+    setRecurringForm({
+      type: 'expense', amount: '', category: 'Bills & rent', description: '',
+      nextDueDate: new Date().toISOString().slice(0, 10), dueTime: '09:00'
+    })
+    notify('Recurring reminder saved on this device')
   }
 
-  async function completeRecurring(item) {
-    setCompletingRecurringId(item._id)
-    try {
-      const response = await fetch(`${API}/recurring-transactions/${item._id}/complete`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ dueDate: item.nextDueDate.slice(0, 10) })
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.message || 'Could not record this payment')
-      setDeadlineReminders(reminders => reminders.filter(reminder => reminder._id !== item._id))
-      await loadData()
-      notify(item.type === 'income' ? 'Income recorded' : 'Payment recorded')
-    } catch (error) {
-      notify(error.message || 'Could not connect to the server')
-    } finally {
-      setCompletingRecurringId('')
+  function completeRecurring(item) {
+    const dueDate = item.nextDueDate.slice(0, 10)
+    const transaction = {
+      _id: crypto.randomUUID(),
+      type: item.type,
+      amount: item.amount,
+      category: item.category,
+      description: item.description,
+      date: dueDate,
+      recurringId: item._id
     }
+    setLocalData(data => ({
+      ...data,
+      transactions: [transaction, ...data.transactions],
+      recurringItems: data.recurringItems.map(recurringItem => recurringItem._id === item._id
+        ? { ...recurringItem, nextDueDate: nextMonthlyDate(dueDate) }
+        : recurringItem)
+    }))
+    setDeadlineReminders(reminders => reminders.filter(reminder => reminder._id !== item._id))
+    notify(item.type === 'income' ? 'Income recorded' : 'Payment recorded')
   }
 
-  async function deleteRecurring(id) {
+  function deleteRecurring(id) {
     if (!window.confirm('Delete this recurring reminder?')) return
-    try {
-      const response = await fetch(`${API}/recurring-transactions/${id}`, { method: 'DELETE', headers })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.message || 'Could not delete reminder')
-      setDeadlineReminders(reminders => reminders.filter(reminder => reminder._id !== id))
-      await loadData()
-      notify('Recurring reminder deleted')
-    } catch (error) {
-      notify(error.message || 'Could not connect to the server')
-    }
+    setLocalData(data => ({
+      ...data,
+      recurringItems: data.recurringItems.filter(item => item._id !== id)
+    }))
+    setDeadlineReminders(reminders => reminders.filter(reminder => reminder._id !== id))
+    notify('Recurring reminder deleted')
   }
 
-  async function saveBudget(e) {
+  function saveBudget(e) {
     e.preventDefault()
     const now = new Date()
-    const res = await fetch(`${API}/budgets`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        category: 'Overall',
-        monthlyLimit: Number(budgetLimit),
-        month: now.getMonth() + 1,
-        year: now.getFullYear()
-      })
-    })
-    if (res.ok) {
-      await loadData()
-      notify('Budget saved successfully')
-    } else {
-      notify('Could not save budget')
+    const budget = {
+      _id: crypto.randomUUID(),
+      category: 'Overall',
+      monthlyLimit: Number(budgetLimit),
+      month: now.getMonth() + 1,
+      year: now.getFullYear()
     }
+    setLocalData(data => ({
+      ...data,
+      budgets: [...data.budgets.filter(item => item.category !== 'Overall'), budget]
+    }))
+    notify('Budget saved on this device')
   }
 
-  async function deleteTransaction(id) {
-    await fetch(`${API}/transactions/${id}`, { method: 'DELETE', headers })
-    loadData()
+  function deleteTransaction(id) {
+    setLocalData(data => ({
+      ...data,
+      transactions: data.transactions.filter(transaction => transaction._id !== id)
+    }))
   }
 
   function exportCSV() {
@@ -473,104 +300,6 @@ function App() {
     link.download = 'expense-report.csv'
     link.click()
   }
-
-  if (!authReady) return (
-    <div className="auth-page">
-      <div className="auth-brand"><div className="logo-mark">S</div><span>SmartSpend</span></div>
-      <div className="auth-card"><h1>Loading your account</h1><p>Please wait while we securely load your profile.</p></div>
-    </div>
-  )
-
-  if (!token) return (
-    <div className="auth-page">
-      <div className="auth-brand"><div className="logo-mark">S</div><span>SmartSpend</span></div>
-      <div className="auth-card">
-        <h1>{authMode === 'register' ? 'Create your account' : 'Welcome to SmartSpend'}</h1>
-        <p>{authMode === 'register' ? 'Create an account to start managing your money.' : 'Sign in with your email and password or Google.'}</p>
-        {authError && <div className="auth-error" role="alert">{authError}</div>}
-        <form className="auth-form" onSubmit={submitAuth}>
-          {authMode === 'register' && <label>
-            Name
-            <input
-              type="text"
-              autoComplete="name"
-              maxLength={80}
-              value={authForm.name}
-              onChange={e => setAuthForm({ ...authForm, name: e.target.value })}
-              required
-            />
-          </label>}
-          <label>
-            Email
-            <input
-              type="email"
-              autoComplete="email"
-              value={authForm.email}
-              onChange={e => setAuthForm({ ...authForm, email: e.target.value })}
-              required
-            />
-          </label>
-          <label>
-            Password
-            <input
-              type="password"
-              autoComplete={authMode === 'register' ? 'new-password' : 'current-password'}
-              minLength={authMode === 'register' ? 8 : undefined}
-              maxLength={128}
-              value={authForm.password}
-              onChange={e => setAuthForm({ ...authForm, password: e.target.value })}
-              required
-            />
-          </label>
-          <button className="primary-btn" type="submit" disabled={submittingAuth}>
-            {submittingAuth ? 'Please wait...' : authMode === 'register' ? 'Create account' : 'Sign in'}
-          </button>
-        </form>
-        <div className="auth-divider"><span>or</span></div>
-        {GOOGLE_CLIENT_ID
-          ? <div className="google-signin-button" ref={googleButtonRef} />
-          : <button className="google-signin-placeholder" type="button" disabled><strong>G</strong>Continue with Google</button>}
-        <p className="auth-footnote">
-          {authMode === 'register' ? 'Already have an account?' : 'New to SmartSpend?'}{' '}
-          <button className="text-btn" type="button" onClick={() => {
-            setAuthMode(authMode === 'register' ? 'login' : 'register')
-            setAuthError('')
-          }}>
-            {authMode === 'register' ? 'Sign in' : 'Create an account'}
-          </button>
-        </p>
-      </div>
-    </div>
-  )
-
-  if (needsIncomeSetup) return (
-    <div className="auth-page">
-      <div className="auth-brand"><div className="logo-mark">S</div><span>SmartSpend</span></div>
-      <div className="auth-card onboarding-card">
-        <h1>Set up your income</h1>
-        <p>Add your regular income profile. It contributes to the balance but stays separate from Profit and Expense transactions.</p>
-        {incomeSetupError && <div className="auth-error" role="alert">{incomeSetupError}</div>}
-        <form className="onboarding-form" onSubmit={submitIncomeSetup}>
-          <label>Income source
-            <select value={incomeSetup.category} onChange={e => setIncomeSetup({ ...incomeSetup, category: e.target.value })}>
-              {incomeSources.map(source => <option key={source}>{source}</option>)}
-            </select>
-          </label>
-          <label>Income amount
-            <input type="number" min="0.01" step="0.01" placeholder="₹ 0" value={incomeSetup.amount} onChange={e => setIncomeSetup({ ...incomeSetup, amount: e.target.value })} required />
-          </label>
-          <label>Income frequency
-            <select value={incomeSetup.incomeFrequency} onChange={e => setIncomeSetup({ ...incomeSetup, incomeFrequency: e.target.value })}>
-              <option>Monthly</option><option>Annual</option>
-            </select>
-          </label>
-          <button className="primary-btn" type="submit" disabled={savingIncomeSetup}>
-            {savingIncomeSetup ? 'Saving...' : 'Save and continue'}
-          </button>
-        </form>
-      </div>
-    </div>
-  )
 
   const monthlyBudget = budgets.find(b => b.category === 'Overall')?.monthlyLimit ?? 0
   const budgetUsage = monthlyBudget > 0
@@ -587,6 +316,7 @@ function App() {
       <aside>
         <div className="brand"><div className="logo-mark">S</div><span>SmartSpend</span></div>
         <nav>
+          <button title="Saving guide" className={activeView === 'Saving Guide' ? 'active' : ''} onClick={() => setActiveView('Saving Guide')}><BookOpen size={19}/>Saving guide</button>
           <button title="Dashboard" className={activeView === 'Dashboard' ? 'active' : ''} onClick={() => setActiveView('Dashboard')}><LayoutDashboard size={19} />Dashboard</button>
           <button title="Transactions" className={activeView === 'Transactions' ? 'active' : ''} onClick={() => setActiveView('Transactions')}><ArrowLeftRight size={19} />Transactions</button>
           <button title="Budgets" className={activeView === 'Budgets' ? 'active' : ''} onClick={() => setActiveView('Budgets')}><WalletCards size={19} />Budgets</button>
@@ -595,7 +325,6 @@ function App() {
         <div className="side-bottom">
           <button title="Notifications" onClick={() => setShowNotifications(true)}><Bell size={19} />Notifications</button>
           <button title="Settings" className={activeView === 'Settings' ? 'active' : ''} onClick={() => setActiveView('Settings')}><Settings size={19} />Settings</button>
-          <button title="Log out" onClick={logout}><LogOut size={19} />Log out</button>
         </div>
       </aside>
 
@@ -613,29 +342,95 @@ function App() {
               <p className="eyebrow">{activeView === 'Dashboard' ? 'FINANCIAL OVERVIEW' : activeView.toUpperCase()}</p>
               <h1>{activeView === 'Dashboard' ? 'Dashboard Overview' : activeView}</h1>
               {activeView === 'Dashboard' && <p className="heading-subtitle">A clear view of your money, all in one place.</p>}
+              {activeView === 'Saving Guide' && <p className="heading-subtitle">Simple habits today can create more choices for tomorrow.</p>}
             </div>
-            {activeView === 'Dashboard' && <div className="date-chip">{new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}<span>•</span><strong>{trendPeriod === 'day' ? 'Weekly' : trendPeriod === 'month' ? 'Monthly' : 'Yearly'}</strong></div>}
+            {activeView === 'Dashboard' && (
+              <div className="dashboard-heading-actions">
+                <button className="income-quick-btn" onClick={openIncomeModal}><Plus size={15}/>Add income</button>
+                <div className="date-chip">{new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}<span>•</span><strong>{trendPeriod === 'day' ? 'Weekly' : trendPeriod === 'month' ? 'Monthly' : 'Yearly'}</strong></div>
+              </div>
+            )}
           </div>
         </header>
+
+        {activeView === 'Saving Guide' && (
+          <section className="saving-guide">
+            <div className="saving-hero">
+              <div className="saving-hero-copy">
+                <span className="saving-kicker"><Sparkles size={15}/> YOUR FUTURE STARTS WITH A HABIT</span>
+                <h2>Save a little today.<br/>Give your future more options.</h2>
+                <p>Saving can help you handle surprises, work toward meaningful goals, and feel more prepared for the years ahead. You do not need to start big—consistency matters.</p>
+                <div className="saving-hero-actions">
+                  <button className="saving-cta" onClick={() => setActiveView('Dashboard')}><LayoutDashboard size={17}/>Explore your dashboard</button>
+                  <button className="saving-income-cta" onClick={openIncomeModal}><Plus size={16}/>Add income</button>
+                </div>
+              </div>
+              <div className="saving-hero-art" aria-hidden="true">
+                <div className="saving-orbit saving-orbit-one"/>
+                <div className="saving-orbit saving-orbit-two"/>
+                <div className="saving-coin"><span>₹</span><small>YOUR NEXT GOAL</small></div>
+                <div className="saving-star"><Sparkles size={19}/></div>
+              </div>
+            </div>
+
+            <div className="saving-guide-heading">
+              <div><p>GOOD MONEY HABITS</p><h2>Make your future easier, one step at a time</h2></div>
+              <span>Small steps count</span>
+            </div>
+
+            <div className="saving-tips-grid">
+              <article className="saving-tip-card">
+                <span className="saving-tip-icon"><Target size={19}/></span>
+                <span className="saving-tip-number">01</span>
+                <h3>Give your savings a purpose</h3>
+                <p>Name a goal—an emergency cushion, education, a home, or a future trip. A clear reason can make it easier to stay consistent.</p>
+              </article>
+              <article className="saving-tip-card">
+                <span className="saving-tip-icon"><ShieldCheck size={19}/></span>
+                <span className="saving-tip-number">02</span>
+                <h3>Prepare for the unexpected</h3>
+                <p>Even a modest emergency fund can help with surprise costs without immediately relying on borrowing. Build it gradually at a pace that suits you.</p>
+              </article>
+              <article className="saving-tip-card">
+                <span className="saving-tip-icon"><TrendingUp size={19}/></span>
+                <span className="saving-tip-number">03</span>
+                <h3>Let time work in your favour</h3>
+                <p>Starting early gives savings more time to grow. Investment returns are never guaranteed, so understand the risks before investing.</p>
+              </article>
+              <article className="saving-tip-card">
+                <span className="saving-tip-icon"><WalletCards size={19}/></span>
+                <span className="saving-tip-number">04</span>
+                <h3>Make saving a routine</h3>
+                <p>Try setting aside an affordable amount when money comes in, then review your spending and adjust as your situation changes.</p>
+              </article>
+            </div>
+
+            <div className="saving-local-note">
+              <ShieldCheck size={18}/>
+              <p><strong>Your privacy:</strong> Dashboard entries are saved only in this browser on this device. They do not sync to other devices. Use Export in the dashboard to keep a copy of your transactions.</p>
+            </div>
+          </section>
+        )}
 
         {activeView === 'Dashboard' && (
           <>
             <section className="dashboard-grid">
               <div className="card statistics-card">
                 <div className="card-head">
-                  <div><p>PROFIT & SPENDING</p><h2>Statistics</h2></div>
+                  <div><p>INCOME & SPENDING</p><h2>Statistics</h2></div>
                   <select aria-label="Expense trend period" value={trendPeriod} onChange={e => setTrendPeriod(e.target.value)}>
                     <option value="day">Last 7 days</option><option value="month">This month</option><option value="year">This year</option>
                   </select>
                 </div>
-                <div className="statistics-total"><strong>₹{chartTotals.profit.toLocaleString('en-IN')}</strong><span>Profit in selected period</span></div>
-                <div className="statistics-legend"><span><i className="profit-dot"/>Profit</span><span><i className="expense-dot"/>Expenses</span></div>
+                <div className="statistics-total"><strong>₹{(chartTotals.income + chartTotals.profit).toLocaleString('en-IN')}</strong><span>Income and profit in selected period</span></div>
+                <div className="statistics-legend"><span><i className="income-dot"/>Income</span><span><i className="profit-dot"/>Profit</span><span><i className="expense-dot"/>Expenses</span></div>
                 <div className="dashboard-bars">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={trendData} barGap={5} barCategoryGap="22%">
                       <CartesianGrid vertical={false} stroke="#292a2e" strokeDasharray="3 5"/>
                       <XAxis dataKey="label" axisLine={false} tickLine={false} tick={{ fill: '#85868c', fontSize: 10 }} />
                       <Tooltip formatter={value => `₹${Number(value).toLocaleString('en-IN')}`} contentStyle={{ background: '#202125', border: '1px solid #393a40', borderRadius: 10, color: '#f5f5f5' }}/>
+                      <Bar dataKey="income" fill="#91c6aa" radius={[8, 8, 0, 0]} />
                       <Bar dataKey="profit" fill="#90aaff" radius={[8, 8, 0, 0]} />
                       <Bar dataKey="expense" fill="#45464d" radius={[8, 8, 0, 0]} />
                     </BarChart>
@@ -646,7 +441,7 @@ function App() {
               <div className="card total-balance-card">
                 <div className="card-head"><div><p>YOUR FINANCES</p><h2>Total Balance</h2></div><span className="balance-arrow"><TrendingUp size={17}/></span></div>
                 <strong className="balance-amount">₹{totals.balance.toLocaleString('en-IN')}</strong>
-                <span className="balance-caption">Regular income plus profit minus expenses</span>
+                <span className="balance-caption">Regular income, recorded income and profit minus expenses</span>
                 <div className="profile-income-summary">
                   <span>Regular income <small>included in balance · separate from transactions</small></span>
                   <strong>₹{Number(user?.incomeProfile?.amount || 0).toLocaleString('en-IN')} <small>/ {user?.incomeProfile?.incomeFrequency || 'Monthly'}</small></strong>
@@ -655,7 +450,7 @@ function App() {
                   <div className="preview-top"><span>SMARTSPEND</span><WalletCards size={21}/></div>
                   <span className="preview-label">All-time available balance</span>
                   <strong>₹{totals.balance.toLocaleString('en-IN')}</strong>
-                  <div className="preview-footer"><span>Profit <b>₹{totals.profit.toLocaleString('en-IN')}</b></span><span>Spent <b>₹{totals.expense.toLocaleString('en-IN')}</b></span></div>
+                  <div className="preview-footer"><span>Income + profit <b>₹{(totals.income + totals.profit).toLocaleString('en-IN')}</b></span><span>Spent <b>₹{totals.expense.toLocaleString('en-IN')}</b></span></div>
                 </div>
               </div>
 
@@ -725,10 +520,9 @@ function App() {
                       </strong>
                       <button
                         className="recurring-complete-btn"
-                        disabled={completingRecurringId === item._id}
                         onClick={() => completeRecurring(item)}
                       >
-                        <Check size={14}/>{completingRecurringId === item._id ? 'Saving…' : item.type === 'income' ? 'Received' : 'Paid'}
+                        <Check size={14}/>{item.type === 'income' ? 'Received' : 'Paid'}
                       </button>
                       <button className="recurring-delete-btn" title="Delete recurring reminder" onClick={() => deleteRecurring(item._id)}>
                         <Trash2 size={15}/>
@@ -772,20 +566,19 @@ function App() {
 
         {activeView === 'Reports' && (
           <section className="reports-grid">
-            <div className="card"><div className="card-head"><div><p>Summary</p><h2>Profit & Expenses</h2></div></div><div className="report-bars"><div><span>Profit</span><strong>₹{totals.profit.toLocaleString('en-IN')}</strong></div><div><span>Expenses</span><strong>₹{totals.expense.toLocaleString('en-IN')}</strong></div><div><span>Balance (includes profile income)</span><strong>₹{totals.balance.toLocaleString('en-IN')}</strong></div><div><span>Regular income profile</span><strong>₹{regularIncome.toLocaleString('en-IN')} / {user?.incomeProfile?.incomeFrequency || 'Monthly'}</strong></div></div></div>
+            <div className="card"><div className="card-head"><div><p>Summary</p><h2>Income, Profit & Expenses</h2></div></div><div className="report-bars"><div><span>Income transactions</span><strong>₹{totals.income.toLocaleString('en-IN')}</strong></div><div><span>Profit</span><strong>₹{totals.profit.toLocaleString('en-IN')}</strong></div><div><span>Expenses</span><strong>₹{totals.expense.toLocaleString('en-IN')}</strong></div><div><span>Balance</span><strong>₹{totals.balance.toLocaleString('en-IN')}</strong></div><div><span>Regular income profile</span><strong>₹{regularIncome.toLocaleString('en-IN')} / {user?.incomeProfile?.incomeFrequency || 'Monthly'}</strong></div></div></div>
             <div className="card"><div className="card-head"><div><p>Analytics</p><h2>Category Spending</h2></div><button className="export-btn" onClick={exportCSV}><Download size={16}/>CSV</button></div><div className="category-chart">{categoryData.length ? <ResponsiveContainer width="100%" height={270}><RechartsPieChart><Tooltip formatter={value => `₹${Number(value).toLocaleString('en-IN')}`} /><Legend verticalAlign="bottom" height={55} wrapperStyle={{ fontSize: 10 }} /><RechartsPie data={categoryData} dataKey="value" nameKey="name" cx="50%" cy="44%" innerRadius={45} outerRadius={78} paddingAngle={2}>{categoryData.map(item => <Cell key={item.name} fill={item.fill} />)}</RechartsPie></RechartsPieChart></ResponsiveContainer>:<div className="empty-chart">No expense data</div>}</div></div>
           </section>
         )}
 
         {activeView === 'Settings' && (
           <section className="card page-card settings-card">
-            <div className="card-head"><div><p>Profile</p><h2>Account Settings</h2></div></div>
-            <label>Full name<input value={user?.name || ''} readOnly /></label>
-            <label>Email address<input value={user?.email || ''} readOnly /></label>
+            <div className="card-head"><div><p>Preferences</p><h2>Local Settings</h2></div></div>
+            <div className="local-storage-info"><ShieldCheck size={19}/><p>Your dashboard data is stored in this browser on this device only. It is not uploaded or synced to other devices. Export your transactions regularly to keep a backup.</p></div>
             <form className="income-settings-form" onSubmit={submitIncomeSettings}>
               <h3>Regular income</h3>
               <p>Included in the dashboard balance, but separate from Profit and Expense transaction totals.</p>
-              {incomeSettingsError && <div className="auth-error" role="alert">{incomeSettingsError}</div>}
+              {incomeSettingsError && <div className="form-error" role="alert">{incomeSettingsError}</div>}
               <label>Income source
                 <select value={incomeSetup.category} onChange={e => setIncomeSetup({ ...incomeSetup, category: e.target.value })}>
                   {incomeSources.map(source => <option key={source}>{source}</option>)}
@@ -799,14 +592,16 @@ function App() {
                   <option>Monthly</option><option>Annual</option>
                 </select>
               </label>
-              <button className="primary-btn" type="submit" disabled={savingIncomeSettings}>{savingIncomeSettings ? 'Saving…' : 'Save income'}</button>
+              <button className="primary-btn" type="submit">Save income</button>
             </form>
             <div className="setting-row"><div><strong>Budget alerts</strong><span>Notify when spending approaches the budget limit</span></div><input type="checkbox" defaultChecked /></div>
           </section>
         )}
       </main>
 
-      <button className="floating-add" onClick={() => setShowModal(true)}><Plus size={22}/>Add transaction</button>
+      {activeView !== 'Saving Guide' && (
+        <button className="floating-add" onClick={() => setShowModal(true)}><Plus size={22}/>Add transaction</button>
+      )}
       {toast && <div className="toast" role="status">{toast}</div>}
       {deadlineReminders.length > 0 && (
         <div className="deadline-popup" role="alert">
@@ -841,17 +636,20 @@ function App() {
         <div className="modal-backdrop" onMouseDown={() => setShowModal(false)}>
           <form className="transaction-modal" onSubmit={submitTransaction} onMouseDown={e => e.stopPropagation()}>
             <div className="modal-head"><h2>Add transaction</h2><button type="button" onClick={() => setShowModal(false)}><X size={20}/></button></div>
-            <div className="type-switch">
+            <div className="type-switch transaction-type-switch">
               <button type="button" className={form.type === 'expense' ? 'selected' : ''} onClick={() => setForm({ ...form, type: 'expense', category: 'Food' })}>Expense</button>
               <button type="button" className={form.type === 'profit' ? 'selected' : ''} onClick={() => setForm({ ...form, type: 'profit', category: 'Sales' })}>Profit</button>
+              <button type="button" className={form.type === 'income' ? 'selected' : ''} onClick={() => setForm({ ...form, type: 'income', category: 'Salary' })}>Income</button>
             </div>
             <label>Amount<input type="number" min="0.01" step="0.01" placeholder="₹ 0" value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} required /></label>
-            {form.type === 'profit' ? (
+            {form.type === 'income' ? (
+              <label>Income source<select value={form.category} onChange={e => setForm({ ...form, category: e.target.value })}>{incomeSources.map(source => <option key={source}>{source}</option>)}</select></label>
+            ) : form.type === 'profit' ? (
               <label>Profit category<select value={form.category} onChange={e => setForm({ ...form, category: e.target.value })}>{profitCategories.map(c => <option key={c}>{c}</option>)}</select></label>
             ) : (
               <label>Expense category<select value={form.category} onChange={e => setForm({ ...form, category: e.target.value })}>{categories.map(c => <option key={c}>{c}</option>)}</select></label>
             )}
-            <label>Description<input placeholder={form.type === 'profit' ? 'e.g. Product sale' : 'What was this for?'} value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></label>
+            <label>Description<input placeholder={form.type === 'income' ? 'e.g. Monthly salary' : form.type === 'profit' ? 'e.g. Product sale' : 'What was this for?'} value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></label>
             <label>Date<input type="date" value={form.date} onChange={e => setForm({ ...form, date: e.target.value })} required /></label>
             <button className="primary-btn" type="submit">Save transaction</button>
           </form>
@@ -876,7 +674,7 @@ function App() {
             <label>Next due date<input type="date" value={recurringForm.nextDueDate} onChange={e => setRecurringForm({ ...recurringForm, nextDueDate: e.target.value })} required /></label>
             <label>Reminder time<input type="time" value={recurringForm.dueTime} onChange={e => setRecurringForm({ ...recurringForm, dueTime: e.target.value })} required /></label>
             <p className="recurring-frequency-note">Repeats monthly. A pop-up appears within 24 hours of the due time. Mark it paid or received to add it to your transactions.</p>
-            <button className="primary-btn" type="submit" disabled={savingRecurring}>{savingRecurring ? 'Saving…' : 'Save reminder'}</button>
+            <button className="primary-btn" type="submit">Save reminder</button>
           </form>
         </div>
       )}
