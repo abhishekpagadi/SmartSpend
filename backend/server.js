@@ -7,12 +7,77 @@ const { OAuth2Client } = require('google-auth-library');
 const User = require('./models/User');
 const Transaction = require('./models/Transaction');
 const Budget = require('./models/Budget');
+const RecurringTransaction = require('./models/RecurringTransaction');
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 const googleClient = new OAuth2Client();
 const incomeSources = ['Salary', 'Freelance', 'Business', 'Investment', 'Other'];
+const profitCategories = ['Sales', 'Services', 'Business', 'Other'];
+const expenseCategories = ['Food', 'Transportation', 'Shopping', 'Education', 'Entertainment', 'Bills & rent', 'Healthcare'];
+
+function parseIncomeProfile({ amount, category, incomeFrequency }) {
+  const parsedAmount = Number(amount);
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    return { message: 'Enter a valid income amount' };
+  }
+  if (!incomeSources.includes(category)) {
+    return { message: 'Choose a valid income source' };
+  }
+  if (!['Monthly', 'Annual'].includes(incomeFrequency)) {
+    return { message: 'Choose a valid income frequency' };
+  }
+  return { amount: parsedAmount, category, incomeFrequency };
+}
+
+async function getIncomeProfile(user) {
+  const legacyIncome = await Transaction.findOne({ userId: user._id, initialIncome: true });
+  if (legacyIncome) {
+    if (user.incomeAmount == null) {
+      user.incomeAmount = legacyIncome.amount;
+      user.incomeCategory = incomeSources.includes(legacyIncome.category)
+        ? legacyIncome.category
+        : 'Other';
+      user.incomeFrequency = ['Monthly', 'Annual'].includes(legacyIncome.incomeFrequency)
+        ? legacyIncome.incomeFrequency
+        : 'Monthly';
+      await user.save();
+    }
+    await Transaction.deleteOne({ _id: legacyIncome._id });
+  }
+  await Transaction.updateMany(
+    { userId: user._id, type: 'income', category: 'Profit', initialIncome: { $ne: true } },
+    { $set: { type: 'profit', category: 'Other' }, $unset: { incomeFrequency: 1 } }
+  );
+  return {
+    amount: user.incomeAmount ?? null,
+    category: user.incomeCategory || '',
+    incomeFrequency: user.incomeFrequency || 'Monthly'
+  };
+}
+
+function serializeUser(user, incomeProfile) {
+  return {
+    id: user._id,
+    name: user.name,
+    email: user.email,
+    incomeProfile
+  };
+}
+
+function parseDateOnly(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value ? null : date;
+}
+
+function addOneMonth(date, dayOfMonth) {
+  const year = date.getUTCFullYear();
+  const month = date.getUTCMonth() + 1;
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(year, month, Math.min(dayOfMonth, lastDay)));
+}
 
 mongoose.connect(process.env.MONGO_URI)
   .then(() => console.log('MongoDB connected'))
@@ -85,9 +150,10 @@ app.post('/api/auth/google', async (req, res) => {
         });
       }
     }
+    const incomeProfile = await getIncomeProfile(user);
     res.json({
       token: signToken(user._id),
-      user: { id: user._id, name: user.name, email: user.email },
+      user: serializeUser(user, incomeProfile),
       needsIncomeSetup: user.incomeSetupCompleted === false
     });
   } catch (error) {
@@ -99,31 +165,16 @@ app.post('/api/auth/google', async (req, res) => {
 app.get('/api/auth/me', auth, async (req, res) => {
   const user = await User.findById(req.userId);
   if (!user) return res.status(401).json({ message: 'Please log in again' });
+  const incomeProfile = await getIncomeProfile(user);
   res.json({
-    user: { id: user._id, name: user.name, email: user.email },
+    user: serializeUser(user, incomeProfile),
     needsIncomeSetup: user.incomeSetupCompleted === false
   });
 });
 
 app.post('/api/onboarding/income', auth, async (req, res) => {
-  const { amount, category, date, incomeFrequency } = req.body;
-  const parsedAmount = Number(amount);
-  const parsedDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)
-    ? new Date(`${date}T00:00:00.000Z`)
-    : null;
-
-  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-    return res.status(400).json({ message: 'Enter a valid income amount' });
-  }
-  if (!incomeSources.includes(category)) {
-    return res.status(400).json({ message: 'Choose a valid income source' });
-  }
-  if (!parsedDate || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date) {
-    return res.status(400).json({ message: 'Enter a valid income date' });
-  }
-  if (!['Monthly', 'Annual'].includes(incomeFrequency)) {
-    return res.status(400).json({ message: 'Choose a valid income frequency' });
-  }
+  const profile = parseIncomeProfile(req.body);
+  if (profile.message) return res.status(400).json({ message: profile.message });
 
   const user = await User.findById(req.userId);
   if (!user) return res.status(401).json({ message: 'Please log in again' });
@@ -131,24 +182,31 @@ app.post('/api/onboarding/income', auth, async (req, res) => {
     return res.status(409).json({ message: 'Income setup has already been completed' });
   }
 
-  await Transaction.findOneAndUpdate(
-    { userId: req.userId, initialIncome: true },
-    {
-      $set: {
-        type: 'income',
-        amount: parsedAmount,
-        category,
-        description: 'Initial income',
-        date: parsedDate,
-        incomeFrequency,
-        initialIncome: true
-      }
-    },
-    { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true }
-  );
+  user.incomeAmount = profile.amount;
+  user.incomeCategory = profile.category;
+  user.incomeFrequency = profile.incomeFrequency;
   user.incomeSetupCompleted = true;
   await user.save();
-  res.status(201).json({ message: 'Income details saved' });
+  const incomeProfile = await getIncomeProfile(user);
+  res.status(201).json({
+    message: 'Income details saved',
+    user: serializeUser(user, incomeProfile)
+  });
+});
+
+app.put('/api/profile/income', auth, async (req, res) => {
+  const profile = parseIncomeProfile(req.body);
+  if (profile.message) return res.status(400).json({ message: profile.message });
+
+  const user = await User.findById(req.userId);
+  if (!user) return res.status(401).json({ message: 'Please log in again' });
+  user.incomeAmount = profile.amount;
+  user.incomeCategory = profile.category;
+  user.incomeFrequency = profile.incomeFrequency;
+  user.incomeSetupCompleted = true;
+  await user.save();
+  const incomeProfile = await getIncomeProfile(user);
+  res.json({ message: 'Income details updated', user: serializeUser(user, incomeProfile) });
 });
 
 app.get('/api/transactions', auth, requireIncomeSetupComplete, async (req, res) => {
@@ -157,8 +215,31 @@ app.get('/api/transactions', auth, requireIncomeSetupComplete, async (req, res) 
 });
 
 app.post('/api/transactions', auth, requireIncomeSetupComplete, async (req, res) => {
+  const { type, amount, category, description = '', date } = req.body;
+  const parsedAmount = Number(amount);
+  const parsedDate = parseDateOnly(date);
+  const validCategory = type === 'profit'
+    ? profitCategories.includes(category)
+    : type === 'expense' && expenseCategories.includes(category);
+
+  if (!['profit', 'expense'].includes(type)) {
+    return res.status(400).json({ message: 'Choose profit or expense' });
+  }
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    return res.status(400).json({ message: 'Enter a valid amount' });
+  }
+  if (!validCategory) {
+    return res.status(400).json({ message: 'Choose a valid category' });
+  }
+  if (typeof description !== 'string' || description.length > 160) {
+    return res.status(400).json({ message: 'Description must be 160 characters or fewer' });
+  }
+  if (!parsedDate) return res.status(400).json({ message: 'Enter a valid transaction date' });
+
   try {
-    const transaction = await Transaction.create({ ...req.body, userId: req.userId });
+    const transaction = await Transaction.create({
+      userId: req.userId, type, amount: parsedAmount, category, description, date: parsedDate
+    });
     res.status(201).json(transaction);
   } catch (error) { res.status(400).json({ message: error.message }); }
 });
@@ -175,6 +256,106 @@ app.delete('/api/transactions/:id', auth, requireIncomeSetupComplete, async (req
   const result = await Transaction.findOneAndDelete({ _id: req.params.id, userId: req.userId });
   if (!result) return res.status(404).json({ message: 'Transaction not found' });
   res.json({ message: 'Transaction deleted' });
+});
+
+app.get('/api/recurring-transactions', auth, requireIncomeSetupComplete, async (req, res) => {
+  const items = await RecurringTransaction.find({ userId: req.userId, active: true })
+    .sort({ nextDueDate: 1 });
+  res.json(items);
+});
+
+app.post('/api/recurring-transactions', auth, requireIncomeSetupComplete, async (req, res) => {
+  const { type, amount, category, description = '', nextDueDate, dueTime = '09:00', frequency = 'monthly' } = req.body;
+  const parsedAmount = Number(amount);
+  const parsedDate = parseDateOnly(nextDueDate);
+  const validCategory = type === 'income'
+    ? incomeSources.includes(category)
+    : type === 'expense' && expenseCategories.includes(category);
+
+  if (!['income', 'expense'].includes(type)) {
+    return res.status(400).json({ message: 'Choose income or expense' });
+  }
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    return res.status(400).json({ message: 'Enter a valid amount' });
+  }
+  if (!validCategory) {
+    return res.status(400).json({ message: 'Choose a valid category' });
+  }
+  if (typeof description !== 'string' || description.length > 160) {
+    return res.status(400).json({ message: 'Description must be 160 characters or fewer' });
+  }
+  if (!parsedDate) {
+    return res.status(400).json({ message: 'Enter a valid due date' });
+  }
+  if (typeof dueTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(dueTime)) {
+    return res.status(400).json({ message: 'Enter a valid reminder time' });
+  }
+  if (frequency !== 'monthly') {
+    return res.status(400).json({ message: 'Only monthly recurring items are supported' });
+  }
+
+  try {
+    const item = await RecurringTransaction.create({
+      userId: req.userId, type, amount: parsedAmount, category, description, frequency,
+      nextDueDate: parsedDate, dueTime, dayOfMonth: parsedDate.getUTCDate()
+    });
+    res.status(201).json(item);
+  } catch (error) {
+    res.status(400).json({ message: error.message });
+  }
+});
+
+app.post('/api/recurring-transactions/:id/complete', auth, requireIncomeSetupComplete, async (req, res) => {
+  const expectedDueDate = parseDateOnly(req.body.dueDate);
+  if (!expectedDueDate) return res.status(400).json({ message: 'A valid due date is required' });
+
+  const item = await RecurringTransaction.findOne({
+    _id: req.params.id, userId: req.userId, active: true
+  });
+  if (!item) return res.status(404).json({ message: 'Recurring item not found' });
+  if (item.nextDueDate.toISOString().slice(0, 10) !== req.body.dueDate) {
+    return res.status(409).json({ message: 'This reminder has already been updated. Refresh and try again.' });
+  }
+
+  let transaction;
+  try {
+    transaction = await Transaction.findOneAndUpdate(
+      { userId: req.userId, recurringId: item._id, recurringDueDate: expectedDueDate },
+      {
+        $setOnInsert: {
+          userId: req.userId,
+          type: item.type,
+          amount: item.amount,
+          category: item.category,
+          description: item.description,
+          date: new Date(),
+          recurringId: item._id,
+          recurringDueDate: expectedDueDate
+        }
+      },
+      { upsert: true, new: true, runValidators: true }
+    );
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    transaction = await Transaction.findOne({
+      userId: req.userId, recurringId: item._id, recurringDueDate: expectedDueDate
+    });
+    if (!transaction) throw error;
+  }
+
+  await RecurringTransaction.findOneAndUpdate(
+    { _id: item._id, userId: req.userId, nextDueDate: expectedDueDate },
+    { $set: { nextDueDate: addOneMonth(expectedDueDate, item.dayOfMonth) } }
+  );
+  res.json({ transaction });
+});
+
+app.delete('/api/recurring-transactions/:id', auth, requireIncomeSetupComplete, async (req, res) => {
+  const result = await RecurringTransaction.findOneAndDelete({
+    _id: req.params.id, userId: req.userId
+  });
+  if (!result) return res.status(404).json({ message: 'Recurring item not found' });
+  res.json({ message: 'Recurring item deleted' });
 });
 
 app.get('/api/budgets', auth, requireIncomeSetupComplete, async (req, res) => {

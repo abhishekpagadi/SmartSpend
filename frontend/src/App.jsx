@@ -7,13 +7,15 @@ import {
 import {
   LayoutDashboard, ArrowLeftRight, WalletCards, PieChart,
   Bell, Settings, Search, Plus, TrendingUp, TrendingDown,
-  Download, ChevronDown, LogOut, X
+  Download, ChevronDown, LogOut, X, CalendarClock, Check, Trash2
 } from 'lucide-react'
 import './App.css'
 
 const API = 'http://localhost:5000/api'
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID
 const categories = ['Food', 'Transportation', 'Shopping', 'Education', 'Entertainment', 'Bills & rent', 'Healthcare']
+const incomeSources = ['Salary', 'Freelance', 'Business', 'Investment', 'Other']
+const profitCategories = ['Sales', 'Services', 'Business', 'Other']
 const colors = ['#ff8a65', '#7c8cf7', '#f4bd50', '#43b7a6', '#a78bfa', '#ef798a', '#64a6bd']
 
 function App() {
@@ -22,16 +24,22 @@ function App() {
   const [authReady, setAuthReady] = useState(!localStorage.getItem('expense_token'))
   const [needsIncomeSetup, setNeedsIncomeSetup] = useState(false)
   const [incomeSetup, setIncomeSetup] = useState({
-    amount: '', category: 'Salary', incomeFrequency: 'Monthly',
-    date: new Date().toISOString().slice(0, 10)
+    amount: '', category: 'Salary', incomeFrequency: 'Monthly'
   })
   const [incomeSetupError, setIncomeSetupError] = useState('')
   const [savingIncomeSetup, setSavingIncomeSetup] = useState(false)
+  const [incomeSettingsError, setIncomeSettingsError] = useState('')
+  const [savingIncomeSettings, setSavingIncomeSettings] = useState(false)
   const [transactions, setTransactions] = useState([])
   const [budgets, setBudgets] = useState([])
+  const [recurringItems, setRecurringItems] = useState([])
+  const [deadlineReminders, setDeadlineReminders] = useState([])
   const [authError, setAuthError] = useState('')
   const googleButtonRef = useRef(null)
   const [showModal, setShowModal] = useState(false)
+  const [showRecurringModal, setShowRecurringModal] = useState(false)
+  const [savingRecurring, setSavingRecurring] = useState(false)
+  const [completingRecurringId, setCompletingRecurringId] = useState('')
   const [activeView, setActiveView] = useState('Dashboard')
   const [showSearch, setShowSearch] = useState(false)
   const [showNotifications, setShowNotifications] = useState(false)
@@ -41,24 +49,35 @@ function App() {
   const [trendPeriod, setTrendPeriod] = useState('month')
   const [form, setForm] = useState({
     type: 'expense', amount: '', category: 'Food', description: '',
-    date: new Date().toISOString().slice(0, 10), incomeFrequency: 'Monthly'
+    date: new Date().toISOString().slice(0, 10)
+  })
+  const [recurringForm, setRecurringForm] = useState({
+    type: 'expense', amount: '', category: 'Bills & rent', description: '',
+    nextDueDate: new Date().toISOString().slice(0, 10), dueTime: '09:00'
   })
 
   const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }
   const loadData = async () => {
     if (!token || needsIncomeSetup) return
     try {
-      const [txnRes, budgetRes] = await Promise.all([
+      const [txnRes, budgetRes, recurringRes] = await Promise.all([
         fetch(`${API}/transactions`, { headers }),
-        fetch(`${API}/budgets`, { headers })
+        fetch(`${API}/budgets`, { headers }),
+        fetch(`${API}/recurring-transactions`, { headers })
       ])
-      if (txnRes.status === 401) return logout()
-      setTransactions(await txnRes.json())
-      const loadedBudgets = await budgetRes.json()
+      if ([txnRes, budgetRes, recurringRes].some(response => response.status === 401)) return logout()
+      if (!txnRes.ok || !budgetRes.ok || !recurringRes.ok) {
+        throw new Error('Could not load your financial data')
+      }
+      const [loadedTransactions, loadedBudgets, loadedRecurringItems] = await Promise.all([
+        txnRes.json(), budgetRes.json(), recurringRes.json()
+      ])
+      setTransactions(loadedTransactions)
       setBudgets(loadedBudgets)
+      setRecurringItems(loadedRecurringItems)
       const overall = loadedBudgets.find(b => b.category === 'Overall')
       if (overall) setBudgetLimit(String(overall.monthlyLimit))
-    } catch { setAuthError('Cannot reach the server') }
+    } catch (error) { setAuthError(error.message || 'Cannot reach the server') }
   }
 
   useEffect(() => {
@@ -75,6 +94,11 @@ function App() {
         if (!response.ok) throw new Error(data.message || 'Could not verify your account')
         if (cancelled) return
         setUser(data.user)
+        setIncomeSetup({
+          amount: data.user.incomeProfile?.amount == null ? '' : String(data.user.incomeProfile.amount),
+          category: data.user.incomeProfile?.category || 'Salary',
+          incomeFrequency: data.user.incomeProfile?.incomeFrequency || 'Monthly'
+        })
         localStorage.setItem('expense_user', JSON.stringify(data.user))
         setNeedsIncomeSetup(data.needsIncomeSetup)
       })
@@ -94,6 +118,29 @@ function App() {
   useEffect(() => {
     if (token && authReady && !needsIncomeSetup) loadData()
   }, [token, authReady, needsIncomeSetup])
+
+  useEffect(() => {
+    if (!token || !recurringItems.length) return
+
+    const checkUpcomingDeadlines = () => {
+      const now = Date.now()
+      const approaching = recurringItems.filter(item => {
+        const dueDate = item.nextDueDate.slice(0, 10)
+        const dueTime = item.dueTime || '09:00'
+        const remaining = new Date(`${dueDate}T${dueTime}:00`).getTime() - now
+        const alertKey = `expense_reminder_alert:${item._id}:${dueDate}:${dueTime}`
+        if (remaining < 0 || remaining > 24 * 60 * 60 * 1000 || localStorage.getItem(alertKey)) return false
+        localStorage.setItem(alertKey, 'shown')
+        return true
+      })
+
+      if (approaching.length) setDeadlineReminders(approaching)
+    }
+
+    checkUpcomingDeadlines()
+    const intervalId = window.setInterval(checkUpcomingDeadlines, 60 * 1000)
+    return () => window.clearInterval(intervalId)
+  }, [token, recurringItems])
 
   useEffect(() => {
     if (token) return
@@ -163,11 +210,13 @@ function App() {
     }
   }, [token])
 
+  const regularIncome = Number(user?.incomeProfile?.amount || 0)
   const totals = useMemo(() => {
-    const income = transactions.filter(t => t.type === 'income').reduce((s, t) => s + t.amount, 0)
+    const profit = transactions.filter(t => t.type === 'profit').reduce((s, t) => s + t.amount, 0)
     const expense = transactions.filter(t => t.type === 'expense').reduce((s, t) => s + t.amount, 0)
-    return { income, expense, balance: income - expense, savings: income - expense }
-  }, [transactions])
+    const balance = regularIncome + profit - expense
+    return { profit, expense, balance, savings: balance }
+  }, [transactions, regularIncome])
 
   const categoryData = useMemo(() => categories.map((category, index) => ({
     name: category,
@@ -179,9 +228,10 @@ function App() {
     const now = new Date()
     const grouped = {}
     transactions.forEach(t => {
+      if (!['profit', 'expense'].includes(t.type)) return
       const date = new Date(t.date)
       const key = date.toISOString().slice(0, 10)
-      grouped[key] ||= { income: 0, expense: 0 }
+      grouped[key] ||= { profit: 0, expense: 0 }
       grouped[key][t.type] += t.amount
     })
 
@@ -191,11 +241,11 @@ function App() {
         const keyPrefix = `${now.getFullYear()}-${String(index + 1).padStart(2, '0')}`
         const totals = Object.entries(grouped).reduce((sum, [key, value]) => {
           if (key.startsWith(keyPrefix)) {
-            sum.income += value.income
+            sum.profit += value.profit
             sum.expense += value.expense
           }
           return sum
-        }, { income: 0, expense: 0 })
+        }, { profit: 0, expense: 0 })
         return { label: monthStart.toLocaleString('en', { month: 'short' }), ...totals }
       })
     }
@@ -212,12 +262,12 @@ function App() {
           : String(date.getDate()),
         ...grouped[key]
       }
-    }).map(point => ({ income: 0, expense: 0, ...point }))
+    }).map(point => ({ profit: 0, expense: 0, ...point }))
   }, [transactions, trendPeriod])
   const chartTotals = trendData.reduce((sum, point) => ({
-    income: sum.income + point.income,
+    profit: sum.profit + point.profit,
     expense: sum.expense + point.expense
-  }), { income: 0, expense: 0 })
+  }), { profit: 0, expense: 0 })
 
   function logout() {
     localStorage.removeItem('expense_token')
@@ -243,6 +293,8 @@ function App() {
         setIncomeSetupError(data.message || 'Could not save your income details')
         return
       }
+      setUser(data.user)
+      localStorage.setItem('expense_user', JSON.stringify(data.user))
       setNeedsIncomeSetup(false)
     } catch {
       setIncomeSetupError('Could not connect to the server. Please try again.')
@@ -251,19 +303,109 @@ function App() {
     }
   }
 
+  async function submitIncomeSettings(e) {
+    e.preventDefault()
+    setSavingIncomeSettings(true)
+    setIncomeSettingsError('')
+    try {
+      const response = await fetch(`${API}/profile/income`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ ...incomeSetup, amount: Number(incomeSetup.amount) })
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.message || 'Could not update your income')
+      setUser(data.user)
+      localStorage.setItem('expense_user', JSON.stringify(data.user))
+      notify('Income profile updated')
+    } catch (error) {
+      setIncomeSettingsError(error.message || 'Could not connect to the server')
+    } finally {
+      setSavingIncomeSettings(false)
+    }
+  }
+
   async function submitTransaction(e) {
     e.preventDefault()
-    const res = await fetch(`${API}/transactions`, {
-      method: 'POST', headers, body: JSON.stringify({
-        ...form,
-        amount: Number(form.amount),
-        incomeFrequency: form.type === 'income' ? form.incomeFrequency : null
+    try {
+      const response = await fetch(`${API}/transactions`, {
+        method: 'POST', headers, body: JSON.stringify({
+          ...form,
+          amount: Number(form.amount)
+        })
       })
-    })
-    if (res.ok) {
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.message || 'Could not save transaction')
       setShowModal(false)
-      setForm({ type: 'expense', amount: '', category: 'Food', description: '', date: new Date().toISOString().slice(0, 10), incomeFrequency: 'Monthly' })
-      loadData()
+      setForm({ type: 'expense', amount: '', category: 'Food', description: '', date: new Date().toISOString().slice(0, 10) })
+      await loadData()
+      notify(`${form.type === 'profit' ? 'Profit' : 'Expense'} saved`)
+    } catch (error) {
+      notify(error.message || 'Could not connect to the server')
+    }
+  }
+
+  function notify(message) {
+    setToast(message)
+    window.setTimeout(() => setToast(''), 3000)
+  }
+
+  async function submitRecurring(e) {
+    e.preventDefault()
+    setSavingRecurring(true)
+    try {
+      const response = await fetch(`${API}/recurring-transactions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...recurringForm, amount: Number(recurringForm.amount), frequency: 'monthly' })
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.message || 'Could not save recurring item')
+      setShowRecurringModal(false)
+      setRecurringForm({
+        type: 'expense', amount: '', category: 'Bills & rent', description: '',
+        nextDueDate: new Date().toISOString().slice(0, 10), dueTime: '09:00'
+      })
+      await loadData()
+      notify('Recurring reminder saved')
+    } catch (error) {
+      notify(error.message || 'Could not connect to the server')
+    } finally {
+      setSavingRecurring(false)
+    }
+  }
+
+  async function completeRecurring(item) {
+    setCompletingRecurringId(item._id)
+    try {
+      const response = await fetch(`${API}/recurring-transactions/${item._id}/complete`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ dueDate: item.nextDueDate.slice(0, 10) })
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.message || 'Could not record this payment')
+      setDeadlineReminders(reminders => reminders.filter(reminder => reminder._id !== item._id))
+      await loadData()
+      notify(item.type === 'income' ? 'Income recorded' : 'Payment recorded')
+    } catch (error) {
+      notify(error.message || 'Could not connect to the server')
+    } finally {
+      setCompletingRecurringId('')
+    }
+  }
+
+  async function deleteRecurring(id) {
+    if (!window.confirm('Delete this recurring reminder?')) return
+    try {
+      const response = await fetch(`${API}/recurring-transactions/${id}`, { method: 'DELETE', headers })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.message || 'Could not delete reminder')
+      setDeadlineReminders(reminders => reminders.filter(reminder => reminder._id !== id))
+      await loadData()
+      notify('Recurring reminder deleted')
+    } catch (error) {
+      notify(error.message || 'Could not connect to the server')
     }
   }
 
@@ -282,11 +424,9 @@ function App() {
     })
     if (res.ok) {
       await loadData()
-      setToast('Budget saved successfully')
-      window.setTimeout(() => setToast(''), 3000)
+      notify('Budget saved successfully')
     } else {
-      setToast('Could not save budget')
-      window.setTimeout(() => setToast(''), 3000)
+      notify('Could not save budget')
     }
   }
 
@@ -333,24 +473,21 @@ function App() {
       <div className="auth-brand"><div className="logo-mark">S</div><span>SmartSpend</span></div>
       <div className="auth-card onboarding-card">
         <h1>Set up your income</h1>
-        <p>Tell us about your income to get your SmartSpend dashboard started.</p>
+        <p>Add your regular income profile. It contributes to the balance but stays separate from Profit and Expense transactions.</p>
         {incomeSetupError && <div className="auth-error" role="alert">{incomeSetupError}</div>}
         <form className="onboarding-form" onSubmit={submitIncomeSetup}>
           <label>Income source
             <select value={incomeSetup.category} onChange={e => setIncomeSetup({ ...incomeSetup, category: e.target.value })}>
-              {['Salary', 'Freelance', 'Business', 'Investment', 'Other'].map(source => <option key={source}>{source}</option>)}
+              {incomeSources.map(source => <option key={source}>{source}</option>)}
             </select>
           </label>
           <label>Income amount
-            <input type="number" min="1" step="0.01" placeholder="₹ 0" value={incomeSetup.amount} onChange={e => setIncomeSetup({ ...incomeSetup, amount: e.target.value })} required />
+            <input type="number" min="0.01" step="0.01" placeholder="₹ 0" value={incomeSetup.amount} onChange={e => setIncomeSetup({ ...incomeSetup, amount: e.target.value })} required />
           </label>
           <label>Income frequency
             <select value={incomeSetup.incomeFrequency} onChange={e => setIncomeSetup({ ...incomeSetup, incomeFrequency: e.target.value })}>
               <option>Monthly</option><option>Annual</option>
             </select>
-          </label>
-          <label>Income start date
-            <input type="date" value={incomeSetup.date} onChange={e => setIncomeSetup({ ...incomeSetup, date: e.target.value })} required />
           </label>
           <button className="primary-btn" type="submit" disabled={savingIncomeSetup}>
             {savingIncomeSetup ? 'Saving...' : 'Save and continue'}
@@ -367,6 +504,8 @@ function App() {
   const filteredTransactions = transactions.filter(t =>
     `${t.description} ${t.category} ${t.type} ${t.amount}`.toLowerCase().includes(search.toLowerCase())
   )
+  const now = new Date()
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
 
   return (
     <div className="app-shell">
@@ -409,20 +548,20 @@ function App() {
             <section className="dashboard-grid">
               <div className="card statistics-card">
                 <div className="card-head">
-                  <div><p>INCOME & SPENDING</p><h2>Statistics</h2></div>
+                  <div><p>PROFIT & SPENDING</p><h2>Statistics</h2></div>
                   <select aria-label="Expense trend period" value={trendPeriod} onChange={e => setTrendPeriod(e.target.value)}>
                     <option value="day">Last 7 days</option><option value="month">This month</option><option value="year">This year</option>
                   </select>
                 </div>
-                <div className="statistics-total"><strong>₹{chartTotals.income.toLocaleString('en-IN')}</strong><span>Income in selected period</span></div>
-                <div className="statistics-legend"><span><i className="income-dot"/>Income</span><span><i className="expense-dot"/>Expenses</span></div>
+                <div className="statistics-total"><strong>₹{chartTotals.profit.toLocaleString('en-IN')}</strong><span>Profit in selected period</span></div>
+                <div className="statistics-legend"><span><i className="profit-dot"/>Profit</span><span><i className="expense-dot"/>Expenses</span></div>
                 <div className="dashboard-bars">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={trendData} barGap={5} barCategoryGap="22%">
                       <CartesianGrid vertical={false} stroke="#292a2e" strokeDasharray="3 5"/>
                       <XAxis dataKey="label" axisLine={false} tickLine={false} tick={{ fill: '#85868c', fontSize: 10 }} />
                       <Tooltip formatter={value => `₹${Number(value).toLocaleString('en-IN')}`} contentStyle={{ background: '#202125', border: '1px solid #393a40', borderRadius: 10, color: '#f5f5f5' }}/>
-                      <Bar dataKey="income" fill="#90aaff" radius={[8, 8, 0, 0]} />
+                      <Bar dataKey="profit" fill="#90aaff" radius={[8, 8, 0, 0]} />
                       <Bar dataKey="expense" fill="#45464d" radius={[8, 8, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
@@ -432,12 +571,16 @@ function App() {
               <div className="card total-balance-card">
                 <div className="card-head"><div><p>YOUR FINANCES</p><h2>Total Balance</h2></div><span className="balance-arrow"><TrendingUp size={17}/></span></div>
                 <strong className="balance-amount">₹{totals.balance.toLocaleString('en-IN')}</strong>
-                <span className="balance-caption">Income minus expenses</span>
+                <span className="balance-caption">Regular income plus profit minus expenses</span>
+                <div className="profile-income-summary">
+                  <span>Regular income <small>included in balance · separate from transactions</small></span>
+                  <strong>₹{Number(user?.incomeProfile?.amount || 0).toLocaleString('en-IN')} <small>/ {user?.incomeProfile?.incomeFrequency || 'Monthly'}</small></strong>
+                </div>
                 <div className="balance-preview">
                   <div className="preview-top"><span>SMARTSPEND</span><WalletCards size={21}/></div>
                   <span className="preview-label">All-time available balance</span>
                   <strong>₹{totals.balance.toLocaleString('en-IN')}</strong>
-                  <div className="preview-footer"><span>Income <b>₹{totals.income.toLocaleString('en-IN')}</b></span><span>Spent <b>₹{totals.expense.toLocaleString('en-IN')}</b></span></div>
+                  <div className="preview-footer"><span>Profit <b>₹{totals.profit.toLocaleString('en-IN')}</b></span><span>Spent <b>₹{totals.expense.toLocaleString('en-IN')}</b></span></div>
                 </div>
               </div>
 
@@ -452,10 +595,10 @@ function App() {
                     <tbody>
                       {transactions.slice(0, 5).map(t => (
                         <tr key={t._id}>
-                          <td><div className="table-transaction"><span className={`txn-icon ${t.type}`}>{t.type === 'income' ? <TrendingUp size={16}/> : <TrendingDown size={16}/>}</span><span><strong>{t.description || t.category}</strong><small>{t.category}</small></span></div></td>
+                          <td><div className="table-transaction"><span className={`txn-icon ${t.type}`}>{t.type === 'expense' ? <TrendingDown size={16}/> : <TrendingUp size={16}/>}</span><span><strong>{t.description || t.category}</strong><small>{t.category}</small></span></div></td>
                           <td>{new Date(t.date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</td>
-                          <td><span className={`type-badge ${t.type}`}>{t.type}</span></td>
-                          <td className={`amount-column ${t.type === 'income' ? 'income-text' : 'expense-text'}`}>{t.type === 'income' ? '+' : '−'}₹{t.amount.toLocaleString('en-IN')}</td>
+                          <td><span className={`type-badge ${t.type}`}>{t.type === 'profit' ? 'Profit' : t.type === 'income' ? 'Income' : 'Expense'}</span></td>
+                          <td className={`amount-column ${t.type === 'expense' ? 'expense-text' : t.type === 'profit' ? 'profit-text' : 'income-text'}`}>{t.type === 'expense' ? '−' : '+'}₹{t.amount.toLocaleString('en-IN')}</td>
                           <td><button className="table-delete" title="Delete transaction" onClick={() => deleteTransaction(t._id)}>···</button></td>
                         </tr>
                       ))}
@@ -485,6 +628,42 @@ function App() {
                 </div>
               </div>
             </section>
+            <section className="card recurring-card">
+              <div className="card-head">
+                <div><p>UPCOMING</p><h2>Recurring bills & income</h2></div>
+                <button className="recurring-add-btn" onClick={() => setShowRecurringModal(true)}><Plus size={15}/>Add reminder</button>
+              </div>
+              <div className="recurring-list">
+                {recurringItems.map(item => {
+                  const dueDate = item.nextDueDate.slice(0, 10)
+                  const isOverdue = dueDate < today
+                  const isDueToday = dueDate === today
+                  return (
+                    <div className="recurring-row" key={item._id}>
+                      <span className={`txn-icon ${item.type}`}>{item.type === 'income' ? <TrendingUp size={17}/> : <CalendarClock size={17}/>}</span>
+                      <div className="recurring-details">
+                        <strong>{item.description || item.category}</strong>
+                        <span>{item.category} · {isOverdue ? 'Overdue' : isDueToday ? 'Due today' : 'Due'} {new Date(`${dueDate}T00:00:00`).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })} at {item.dueTime || '09:00'}</span>
+                      </div>
+                      <strong className={item.type === 'income' ? 'income-text' : 'expense-text'}>
+                        {item.type === 'income' ? '+' : '−'}₹{item.amount.toLocaleString('en-IN')}
+                      </strong>
+                      <button
+                        className="recurring-complete-btn"
+                        disabled={completingRecurringId === item._id}
+                        onClick={() => completeRecurring(item)}
+                      >
+                        <Check size={14}/>{completingRecurringId === item._id ? 'Saving…' : item.type === 'income' ? 'Received' : 'Paid'}
+                      </button>
+                      <button className="recurring-delete-btn" title="Delete recurring reminder" onClick={() => deleteRecurring(item._id)}>
+                        <Trash2 size={15}/>
+                      </button>
+                    </div>
+                  )
+                })}
+                {!recurringItems.length && <div className="recurring-empty">No recurring reminders yet. Add rent, bills, subscriptions, or regular income.</div>}
+              </div>
+            </section>
           </>
         )}
 
@@ -494,9 +673,9 @@ function App() {
             <div className="transaction-list">
               {transactions.map(t => (
                 <div className="transaction" key={t._id}>
-                  <div className={`txn-icon ${t.type}`}>{t.type === 'income' ? <TrendingUp size={18}/> : <TrendingDown size={18}/>}</div>
-                  <div className="txn-name"><strong>{t.description || t.category}</strong><span>{t.category} • {t.incomeFrequency ? `${t.incomeFrequency} income • ` : ''}{new Date(t.date).toLocaleDateString()}</span></div>
-                  <strong className={t.type === 'income' ? 'income-text' : 'expense-text'}>{t.type === 'income' ? '+' : '-'}₹{t.amount.toLocaleString('en-IN')}</strong>
+                  <div className={`txn-icon ${t.type}`}>{t.type === 'expense' ? <TrendingDown size={18}/> : <TrendingUp size={18}/>}</div>
+                  <div className="txn-name"><strong>{t.description || t.category}</strong><span>{t.type === 'profit' ? 'Profit' : t.type === 'income' ? 'Income' : 'Expense'} · {t.category} · {new Date(t.date).toLocaleDateString()}</span></div>
+                  <strong className={t.type === 'expense' ? 'expense-text' : t.type === 'profit' ? 'profit-text' : 'income-text'}>{t.type === 'expense' ? '-' : '+'}₹{t.amount.toLocaleString('en-IN')}</strong>
                   <button className="delete-btn" onClick={() => deleteTransaction(t._id)}>×</button>
                 </div>
               ))}
@@ -518,7 +697,7 @@ function App() {
 
         {activeView === 'Reports' && (
           <section className="reports-grid">
-            <div className="card"><div className="card-head"><div><p>Summary</p><h2>Income vs Expenses</h2></div></div><div className="report-bars"><div><span>Income</span><strong>₹{totals.income.toLocaleString('en-IN')}</strong></div><div><span>Expenses</span><strong>₹{totals.expense.toLocaleString('en-IN')}</strong></div><div><span>Savings</span><strong>₹{totals.savings.toLocaleString('en-IN')}</strong></div></div></div>
+            <div className="card"><div className="card-head"><div><p>Summary</p><h2>Profit & Expenses</h2></div></div><div className="report-bars"><div><span>Profit</span><strong>₹{totals.profit.toLocaleString('en-IN')}</strong></div><div><span>Expenses</span><strong>₹{totals.expense.toLocaleString('en-IN')}</strong></div><div><span>Balance (includes profile income)</span><strong>₹{totals.balance.toLocaleString('en-IN')}</strong></div><div><span>Regular income profile</span><strong>₹{regularIncome.toLocaleString('en-IN')} / {user?.incomeProfile?.incomeFrequency || 'Monthly'}</strong></div></div></div>
             <div className="card"><div className="card-head"><div><p>Analytics</p><h2>Category Spending</h2></div><button className="export-btn" onClick={exportCSV}><Download size={16}/>CSV</button></div><div className="category-chart">{categoryData.length ? <ResponsiveContainer width="100%" height={270}><RechartsPieChart><Tooltip formatter={value => `₹${Number(value).toLocaleString('en-IN')}`} /><Legend verticalAlign="bottom" height={55} wrapperStyle={{ fontSize: 10 }} /><RechartsPie data={categoryData} dataKey="value" nameKey="name" cx="50%" cy="44%" innerRadius={45} outerRadius={78} paddingAngle={2}>{categoryData.map(item => <Cell key={item.name} fill={item.fill} />)}</RechartsPie></RechartsPieChart></ResponsiveContainer>:<div className="empty-chart">No expense data</div>}</div></div>
           </section>
         )}
@@ -528,6 +707,25 @@ function App() {
             <div className="card-head"><div><p>Profile</p><h2>Account Settings</h2></div></div>
             <label>Full name<input value={user?.name || ''} readOnly /></label>
             <label>Email address<input value={user?.email || ''} readOnly /></label>
+            <form className="income-settings-form" onSubmit={submitIncomeSettings}>
+              <h3>Regular income</h3>
+              <p>Included in the dashboard balance, but separate from Profit and Expense transaction totals.</p>
+              {incomeSettingsError && <div className="auth-error" role="alert">{incomeSettingsError}</div>}
+              <label>Income source
+                <select value={incomeSetup.category} onChange={e => setIncomeSetup({ ...incomeSetup, category: e.target.value })}>
+                  {incomeSources.map(source => <option key={source}>{source}</option>)}
+                </select>
+              </label>
+              <label>Income amount
+                <input type="number" min="0.01" step="0.01" placeholder="₹ 0" value={incomeSetup.amount} onChange={e => setIncomeSetup({ ...incomeSetup, amount: e.target.value })} required />
+              </label>
+              <label>Frequency
+                <select value={incomeSetup.incomeFrequency} onChange={e => setIncomeSetup({ ...incomeSetup, incomeFrequency: e.target.value })}>
+                  <option>Monthly</option><option>Annual</option>
+                </select>
+              </label>
+              <button className="primary-btn" type="submit" disabled={savingIncomeSettings}>{savingIncomeSettings ? 'Saving…' : 'Save income'}</button>
+            </form>
             <div className="setting-row"><div><strong>Budget alerts</strong><span>Notify when spending approaches the budget limit</span></div><input type="checkbox" defaultChecked /></div>
           </section>
         )}
@@ -535,6 +733,15 @@ function App() {
 
       <button className="floating-add" onClick={() => setShowModal(true)}><Plus size={22}/>Add transaction</button>
       {toast && <div className="toast" role="status">{toast}</div>}
+      {deadlineReminders.length > 0 && (
+        <div className="deadline-popup" role="alert">
+          <button className="deadline-popup-close" aria-label="Dismiss reminder" onClick={() => setDeadlineReminders([])}><X size={17}/></button>
+          <strong>{deadlineReminders.length === 1 ? 'Reminder due soon' : `${deadlineReminders.length} reminders due soon`}</strong>
+          {deadlineReminders.map(item => (
+            <p key={item._id}>{item.description || item.category} is due {new Date(`${item.nextDueDate.slice(0, 10)}T${item.dueTime || '09:00'}:00`).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</p>
+          ))}
+        </div>
+      )}
 
       {showSearch && (
         <div className="modal-backdrop" onMouseDown={() => setShowSearch(false)}>
@@ -561,20 +768,40 @@ function App() {
             <div className="modal-head"><h2>Add transaction</h2><button type="button" onClick={() => setShowModal(false)}><X size={20}/></button></div>
             <div className="type-switch">
               <button type="button" className={form.type === 'expense' ? 'selected' : ''} onClick={() => setForm({ ...form, type: 'expense', category: 'Food' })}>Expense</button>
-              <button type="button" className={form.type === 'income' ? 'selected' : ''} onClick={() => setForm({ ...form, type: 'income', category: 'Salary' })}>Income</button>
+              <button type="button" className={form.type === 'profit' ? 'selected' : ''} onClick={() => setForm({ ...form, type: 'profit', category: 'Sales' })}>Profit</button>
             </div>
-            <label>Amount<input type="number" min="1" placeholder="₹ 0" value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} required /></label>
-            {form.type === 'income' ? (
-              <>
-                <label>Income source<select value={form.category} onChange={e => setForm({ ...form, category: e.target.value })}>{['Salary','Freelance','Business','Investment','Other'].map(c => <option key={c}>{c}</option>)}</select></label>
-                <label>Income frequency<select value={form.incomeFrequency} onChange={e => setForm({ ...form, incomeFrequency: e.target.value })}><option>Monthly</option><option>Annual</option></select></label>
-              </>
+            <label>Amount<input type="number" min="0.01" step="0.01" placeholder="₹ 0" value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} required /></label>
+            {form.type === 'profit' ? (
+              <label>Profit category<select value={form.category} onChange={e => setForm({ ...form, category: e.target.value })}>{profitCategories.map(c => <option key={c}>{c}</option>)}</select></label>
             ) : (
               <label>Expense category<select value={form.category} onChange={e => setForm({ ...form, category: e.target.value })}>{categories.map(c => <option key={c}>{c}</option>)}</select></label>
             )}
-            <label>Description<input placeholder={form.type === 'income' ? 'e.g. December salary' : 'What was this for?'} value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></label>
+            <label>Description<input placeholder={form.type === 'profit' ? 'e.g. Product sale' : 'What was this for?'} value={form.description} onChange={e => setForm({ ...form, description: e.target.value })} /></label>
             <label>Date<input type="date" value={form.date} onChange={e => setForm({ ...form, date: e.target.value })} required /></label>
             <button className="primary-btn" type="submit">Save transaction</button>
+          </form>
+        </div>
+      )}
+
+      {showRecurringModal && (
+        <div className="modal-backdrop" onMouseDown={() => setShowRecurringModal(false)}>
+          <form className="transaction-modal" onSubmit={submitRecurring} onMouseDown={e => e.stopPropagation()}>
+            <div className="modal-head"><h2>Add recurring reminder</h2><button type="button" onClick={() => setShowRecurringModal(false)}><X size={20}/></button></div>
+            <div className="type-switch">
+              <button type="button" className={recurringForm.type === 'expense' ? 'selected' : ''} onClick={() => setRecurringForm({ ...recurringForm, type: 'expense', category: 'Bills & rent' })}>Bill / expense</button>
+              <button type="button" className={recurringForm.type === 'income' ? 'selected' : ''} onClick={() => setRecurringForm({ ...recurringForm, type: 'income', category: 'Salary' })}>Income</button>
+            </div>
+            <label>Amount<input type="number" min="0.01" step="0.01" placeholder="₹ 0" value={recurringForm.amount} onChange={e => setRecurringForm({ ...recurringForm, amount: e.target.value })} required /></label>
+            <label>{recurringForm.type === 'income' ? 'Income source' : 'Expense category'}
+              <select value={recurringForm.category} onChange={e => setRecurringForm({ ...recurringForm, category: e.target.value })}>
+                {(recurringForm.type === 'income' ? incomeSources : categories).map(category => <option key={category}>{category}</option>)}
+              </select>
+            </label>
+            <label>Description<input maxLength="160" placeholder={recurringForm.type === 'income' ? 'e.g. Monthly salary' : 'e.g. Apartment rent'} value={recurringForm.description} onChange={e => setRecurringForm({ ...recurringForm, description: e.target.value })} /></label>
+            <label>Next due date<input type="date" value={recurringForm.nextDueDate} onChange={e => setRecurringForm({ ...recurringForm, nextDueDate: e.target.value })} required /></label>
+            <label>Reminder time<input type="time" value={recurringForm.dueTime} onChange={e => setRecurringForm({ ...recurringForm, dueTime: e.target.value })} required /></label>
+            <p className="recurring-frequency-note">Repeats monthly. A pop-up appears within 24 hours of the due time. Mark it paid or received to add it to your transactions.</p>
+            <button className="primary-btn" type="submit" disabled={savingRecurring}>{savingRecurring ? 'Saving…' : 'Save reminder'}</button>
           </form>
         </div>
       )}
